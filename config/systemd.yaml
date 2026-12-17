@@ -1,0 +1,23 @@
+# Optional: systemd unit state, restarts, CPU and memory of the node's services.
+# Needs the D-Bus system bus (/run/dbus/system_bus_socket); without it the
+# agent does not start, so the installer adds this file only when it exists:
+#   --config /etc/jmdt-otel-agent/agent.yaml --config /etc/jmdt-otel-agent/systemd.yaml
+receivers:
+  systemd:
+    collection_interval: 30s
+    units:
+      - jmdn*.service
+      - "*orchestrator*.service"
+      - postgresql*.service
+      - redis*.service
+      - chrony.service
+      - jmdt-otel-agent.service
+    metrics:
+      systemd.service.restarts:
+        enabled: true
+service:
+  pipelines:
+    metrics/systemd:
+      receivers: [systemd]
+      processors: [memory_limiter, resource/host]
+      exporters: [otlp_grpc/hub]

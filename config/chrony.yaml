@@ -1,0 +1,16 @@
+# Optional: clock offset and skew from chronyd. Added by the installer only when
+# chronyd runs (Ubuntu's default is systemd-timesyncd, which this does not read).
+#   JMDT_CHRONY_ENDPOINT  optional  default udp://127.0.0.1:323: chronyd's command port, read-only
+#                                   monitoring commands, allowed from localhost by default
+#                                   (the unix socket instead needs the _chrony group)
+receivers:
+  chrony:
+    collection_interval: 60s
+    endpoint: ${env:JMDT_CHRONY_ENDPOINT:-udp://127.0.0.1:323}
+    timeout: 10s
+service:
+  pipelines:
+    metrics/chrony:
+      receivers: [chrony]
+      processors: [memory_limiter, resource/host]
+      exporters: [otlp_grpc/hub]

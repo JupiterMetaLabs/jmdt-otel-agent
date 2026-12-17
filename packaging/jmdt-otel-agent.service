@@ -1,0 +1,62 @@
+# systemd unit for jmdt-otel-agent on a JMDN node.
+# Installed by jmdt-ops (managed fleet) or jmdn's v3 scripts (public operators):
+#   binary  /usr/local/bin/jmdt-otel-agent
+#   config  /etc/jmdt-otel-agent/agent.yaml (+ systemd.yaml, chrony.yaml, jmdn.yaml when the
+#           node has those sources, listed in JMDT_OTEL_CONFIGS), agent.env, token
+#           (0640 root:jmdt-otel-agent)
+#   queue   /var/lib/jmdt-otel-agent (StateDirectory)
+# The agent must never compete with jmdn: low CPU weight and a hard memory cap.
+[Unit]
+Description=JMDT telemetry agent (OpenTelemetry Collector)
+Documentation=https://github.com/JupiterMetaLabs/jmdt-otel-agent
+Wants=network-online.target
+After=network-online.target
+# A config that cannot start must not restart forever: 5 tries in 5 minutes, then stop.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=jmdt-otel-agent
+Group=jmdt-otel-agent
+EnvironmentFile=/etc/jmdt-otel-agent/agent.env
+Environment=GOMEMLIMIT=180MiB
+# $JMDT_OTEL_CONFIGS (agent.env) adds the optional sources, split into words by systemd
+ExecStart=/usr/local/bin/jmdt-otel-agent --config=/etc/jmdt-otel-agent/agent.yaml $JMDT_OTEL_CONFIGS
+Restart=on-failure
+RestartSec=30s
+StateDirectory=jmdt-otel-agent
+StateDirectoryMode=0750
+
+# resources: jmdn first
+# Go heap is capped at 180 MiB (GOMEMLIMIT); the disk queue's file pages also count here.
+MemoryHigh=300M
+MemoryMax=384M
+CPUWeight=20
+CPUQuota=25%
+IOWeight=20
+Nice=10
+
+# hardening (reads /proc, /sys, cgroups and D-Bus; writes only its queue)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

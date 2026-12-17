@@ -1,0 +1,144 @@
+# jmdt-otel-agent base configuration (one JMDN node): host metrics and the
+# agent's own health. Optional sources are separate files, added with one more
+# --config each when the node has them (the installer checks):
+#   config/systemd.yaml  systemd units (needs the D-Bus system bus)
+#   config/chrony.yaml   clock offset (needs chronyd)
+#   config/jmdn.yaml     jmdn's local /metrics (needs jmdn's metrics endpoint on)
+# A source that is not there would otherwise stop the agent (systemd) or log
+# an error every minute (chrony, jmdn).
+#
+# Settings come from the environment (systemd: /etc/jmdt-otel-agent/agent.env):
+#   JMDT_NODE_NAME             required  node name (not purely numeric), e.g. its jmdt-ops inventory name
+#   JMDT_ROLE                  required  validator | sequencer (a label on every series: keep it to these)
+#   JMDT_OTEL_ENDPOINT         optional  hub OTLP/gRPC address, default otlp.jmdt.io:4317
+#   JMDT_OTEL_TLS_SERVER_NAME  optional  name checked on the hub's certificate, default otlp.jmdt.io
+#                                        (lets a node connect to the hub's internal address and still
+#                                        verify the certificate, without an /etc/hosts entry)
+# The token is read from /etc/jmdt-otel-agent/token (one line, mode 0640, group jmdt-otel-agent).
+#
+# Load on the node: /proc, /sys reads every 30 s; one loopback scrape of the
+# agent's own metrics every 60 s.
+
+extensions:
+  bearertokenauth/hub:
+    filename: /etc/jmdt-otel-agent/token
+  file_storage/queue:
+    directory: /var/lib/jmdt-otel-agent/queue
+    create_directory: true
+    # The file needs more room than the data it holds (bbolt pages, free
+    # lists): 4x the queue below. A full file refuses new data, it never
+    # blocks the node. Recovery if it ever misbehaves: stop the agent, delete
+    # the directory, start it (only queued data is lost).
+    max_size: 268435456            # 256 MiB
+    recreate: true                 # a file damaged by a crash is moved aside, not a start failure
+    compaction:
+      directory: /var/lib/jmdt-otel-agent/queue
+      on_start: true
+      on_rebound: true             # give space back after an outage drains
+      cleanup_on_start: true
+  health_check:
+    endpoint: 127.0.0.1:13133
+
+receivers:
+  host_metrics:
+    collection_interval: 30s
+    scrapers:
+      cpu: {}
+      load: {}
+      memory:
+        metrics:
+          # MemAvailable and total RAM: the right base for "memory low" alerts
+          # (the state breakdown counts shared memory such as Postgres'
+          # shared_buffers as reclaimable cache).
+          system.linux.memory.available: {enabled: true}
+          system.memory.limit: {enabled: true}
+      paging: {}
+      processes: {}
+      system: {}
+      disk:
+        exclude:
+          devices: ["^loop[0-9]+$", "^ram[0-9]+$", "^sr[0-9]+$"]
+          match_type: regexp
+      filesystem:
+        include_fs_types:
+          fs_types: [ext4, xfs, btrfs]
+          match_type: strict
+      network:
+        exclude:
+          interfaces: ["^lo$", "^docker[0-9]*$", "^veth.*$", "^br-.*$"]
+          match_type: regexp
+
+  # The agent's own exporter queue and memory, so data loss on a node shows at the hub.
+  prometheus/self:
+    config:
+      scrape_configs:
+        - job_name: jmdt-otel-agent
+          scrape_interval: 60s
+          static_configs:
+            - targets: ["127.0.0.1:18888"]
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: "otelcol_exporter_(queue_size|queue_capacity|sent_metric_points|send_failed_metric_points|enqueue_failed_metric_points)|otelcol_process_(memory_rss|uptime)|otelcol_processor_memory_limiter_refused_metric_points"
+              action: keep
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 200
+    spike_limit_mib: 40
+
+  resource/host:
+    attributes:
+      - {key: service.name, value: jmdt-otel-agent, action: upsert}
+      - {key: service.instance.id, value: "${env:JMDT_NODE_NAME}", action: upsert}
+      - {key: host.name, value: "${env:JMDT_NODE_NAME}", action: upsert}
+      - {key: jmdt.role, value: "${env:JMDT_ROLE}", action: upsert}
+      - {key: server.address, action: delete}
+      - {key: server.port, action: delete}
+      - {key: url.scheme, action: delete}
+
+exporters:
+  otlp_grpc/hub:
+    endpoint: ${env:JMDT_OTEL_ENDPOINT:-otlp.jmdt.io:4317}
+    compression: gzip
+    tls:
+      server_name_override: ${env:JMDT_OTEL_TLS_SERVER_NAME:-otlp.jmdt.io}
+    auth:
+      authenticator: bearertokenauth/hub
+    timeout: 15s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 60s
+      max_elapsed_time: 0s         # keep retrying; the queue below is the bound
+    sending_queue:
+      enabled: true
+      storage: file_storage/queue  # survives agent restarts and reboots
+      sizer: bytes
+      queue_size: 67108864         # 64 MiB; when full, NEW data is refused (the oldest is kept and sent first)
+      num_consumers: 2
+      batch:
+        flush_timeout: 10s
+        sizer: bytes
+        min_size: 262144           # 256 KiB
+        max_size: 4194304          # 4 MiB, well under the hub's 16 MiB limit
+
+service:
+  extensions: [bearertokenauth/hub, file_storage/queue, health_check]
+  telemetry:
+    logs:
+      level: info
+      disable_stacktrace: true     # one journal line per error, not a stack trace
+    metrics:
+      level: basic
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 18888
+  pipelines:
+    metrics/host:
+      receivers: [host_metrics, prometheus/self]
+      processors: [memory_limiter, resource/host]
+      exporters: [otlp_grpc/hub]

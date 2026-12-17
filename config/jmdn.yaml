@@ -1,0 +1,31 @@
+# Optional: jmdn's status metrics from its local Prometheus endpoint, one HTTP
+# GET every 30 s on loopback. No jmdn RPC calls. Added by the installer when
+# jmdn's metrics endpoint is on (jmdn ports.metrics / binds.metrics).
+#   JMDT_JMDN_METRICS  optional  default 127.0.0.1:9090
+# `up` (service.name jmdn) is 0 while nothing answers there.
+receivers:
+  prometheus/jmdn:
+    config:
+      scrape_configs:
+        - job_name: jmdn
+          scrape_interval: 30s
+          scrape_timeout: 10s
+          metrics_path: /metrics
+          static_configs:
+            - targets: ["${env:JMDT_JMDN_METRICS:-127.0.0.1:9090}"]
+processors:
+  resource/jmdn:
+    attributes:
+      - {key: service.name, value: jmdn, action: upsert}
+      - {key: service.instance.id, value: "${env:JMDT_NODE_NAME}", action: upsert}
+      - {key: host.name, value: "${env:JMDT_NODE_NAME}", action: upsert}
+      - {key: jmdt.role, value: "${env:JMDT_ROLE}", action: upsert}
+      - {key: server.address, action: delete}
+      - {key: server.port, action: delete}
+      - {key: url.scheme, action: delete}
+service:
+  pipelines:
+    metrics/jmdn:
+      receivers: [prometheus/jmdn]
+      processors: [memory_limiter, resource/jmdn]
+      exporters: [otlp_grpc/hub]
