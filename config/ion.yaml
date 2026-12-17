@@ -1,0 +1,34 @@
+# Optional: jmdn's own telemetry from ion (its logs; traces when jmdn's tracing
+# is turned on), received on loopback only and sent on to the hub with the
+# agent's token and disk queue. jmdn needs no hub address and no token.
+#   JMDT_ION_LISTEN  optional  default 127.0.0.1:4317 (plain gRPC, loopback only)
+# jmdn.yaml on the node (ion's settings):
+#   logging.otel.enabled: true, endpoint: "127.0.0.1:4317", protocol: "grpc",
+#   insecure: true, headers: {} (no token: the agent adds it)
+# Load on jmdn: ion batches in memory (at most 2048 records) and drops when
+# full, so a stopped agent never blocks jmdn.
+# The node identity on these records is the agent's (as for jmdn's /metrics),
+# not what jmdn reports.
+receivers:
+  otlp/ion:
+    protocols:
+      grpc:
+        endpoint: ${env:JMDT_ION_LISTEN:-127.0.0.1:4317}
+        max_recv_msg_size_mib: 4
+processors:
+  resource/ion:
+    attributes:
+      - {key: service.name, value: jmdn, action: upsert}
+      - {key: service.instance.id, value: "${env:JMDT_NODE_NAME}", action: upsert}
+      - {key: host.name, value: "${env:JMDT_NODE_NAME}", action: upsert}
+      - {key: jmdt.role, value: "${env:JMDT_ROLE}", action: upsert}
+service:
+  pipelines:
+    logs/ion:
+      receivers: [otlp/ion]
+      processors: [memory_limiter, resource/ion]
+      exporters: [otlp_grpc/hub]
+    traces/ion:
+      receivers: [otlp/ion]
+      processors: [memory_limiter, resource/ion]
+      exporters: [otlp_grpc/hub]

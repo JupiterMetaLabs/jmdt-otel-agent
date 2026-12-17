@@ -36,7 +36,7 @@ build: tools
 validate:
 	JMDT_NODE_NAME=ci-node JMDT_ROLE=validator $(BIN) validate --config config/agent.yaml
 	JMDT_NODE_NAME=ci-node JMDT_ROLE=validator $(BIN) validate --config config/agent.yaml \
-	  --config config/systemd.yaml --config config/chrony.yaml --config config/jmdn.yaml
+	  --config config/systemd.yaml --config config/chrony.yaml --config config/jmdn.yaml --config config/ion.yaml
 	$(BIN) components > _build/components.txt
 	scripts/check_components.sh _build/components.txt
 
@@ -55,7 +55,7 @@ sbom:
 
 package: sbom
 	@mkdir -p $(DIST)/stage/jmdt-otel-agent_$(VERSION)_linux_$(GOARCH)
-	cp $(BIN) config/agent.yaml config/systemd.yaml config/chrony.yaml config/jmdn.yaml packaging/jmdt-otel-agent.service packaging/agent.env.example LICENSE README.md \
+	cp $(BIN) config/agent.yaml config/systemd.yaml config/chrony.yaml config/jmdn.yaml config/ion.yaml packaging/jmdt-otel-agent.service packaging/agent.env.example LICENSE README.md \
 	  $(DIST)/stage/jmdt-otel-agent_$(VERSION)_linux_$(GOARCH)/
 	tar -C $(DIST)/stage --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00Z' --sort=name \
 	  -czf $(DIST)/jmdt-otel-agent_$(VERSION)_linux_$(GOARCH).tar.gz jmdt-otel-agent_$(VERSION)_linux_$(GOARCH)
