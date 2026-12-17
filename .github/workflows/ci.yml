@@ -7,6 +7,9 @@ permissions:
   contents: read
 jobs:
   check:
+    # A stable check name (not the runner label), so the required-checks rule
+    # does not need editing when the runner image changes.
+    name: check (${{ matrix.arch }})
     strategy:
       matrix:
         include:
@@ -28,3 +31,5 @@ jobs:
       - run: make check GOARCH=${{ matrix.arch }}
       # the release job's packaging (tarball, SBOM), proven on every PR before any tag
       - run: make package GOARCH=${{ matrix.arch }}
+      # the release job's checksum step, on the same image
+      - run: cd dist && sha256sum *.tar.gz *.sbom.cdx.json
