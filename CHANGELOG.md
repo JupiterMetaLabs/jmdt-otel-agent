@@ -9,7 +9,9 @@ First version.
   `debug`; extensions `bearertokenauth`, `file_storage`, `health_check`.
 - Configuration: `config/agent.yaml` (host metrics and the agent's own queue
   health, always) plus optional `systemd.yaml`, `chrony.yaml`, `jmdn.yaml` for
-  sources the node has; to the hub over OTLP/gRPC with TLS and a token file;
+  sources the node has, and `ion.yaml` for jmdn's own logs and traces from ion
+  (OTLP/gRPC on 127.0.0.1:4317, sent on with the agent's token, queue and node
+  identity); to the hub over OTLP/gRPC with TLS and a token file;
   64 MiB disk queue (file capped at 256 MiB, recreated if damaged); node identity
   from `JMDT_NODE_NAME` and `JMDT_ROLE`.
 - systemd unit with memory/CPU caps, sandboxing and a start limit.

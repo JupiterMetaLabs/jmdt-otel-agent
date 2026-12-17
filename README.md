@@ -31,17 +31,19 @@ ion stays jmdn's library for its own traces, logs and metrics.
 | State, restarts, CPU and memory of `jmdn*`, `*orchestrator*`, `postgresql*`, `redis*`, `chrony`, the agent | `systemd` (D-Bus, read-only) | 30 s | `config/systemd.yaml`, when D-Bus is there |
 | Clock offset and skew | `chrony` (chronyd's local command port, read-only) | 60 s | `config/chrony.yaml`, when chronyd runs |
 | jmdn's status metrics and whether jmdn answers (`up`) | `prometheus` scrape of jmdn's loopback `/metrics` | 30 s | `config/jmdn.yaml`, when jmdn's metrics endpoint is on |
+| jmdn's own logs (and traces, when jmdn's tracing is on) from ion | `otlp` receiver, gRPC on `127.0.0.1:4317` only; jmdn.yaml `logging.otel` points there (`insecure: true`, no headers: the agent adds the token) | as ion sends (batches every 5 s) | `config/ion.yaml`, when jmdn's ion export is on |
 
 The optional files are separate because a missing source would otherwise stop
 the agent (no D-Bus) or log an error every minute (no chronyd, no jmdn endpoint).
 
-Every series carries `service.instance.id` and `host.name` (the node name),
+Every series and record carries `service.instance.id` and `host.name` (the node name),
 `jmdt.role` (`validator` or `sequencer`) and `service.name` (`jmdn` for jmdn's
-metrics, `jmdt-otel-agent` for the rest). The hub adds `jmdt.client_id`.
+metrics, logs and traces, `jmdt-otel-agent` for the rest). The agent sets these
+itself, also on what ion sends. The hub adds `jmdt.client_id`.
 
 Not collected on purpose: jmdn's RPC is never called (every call logs a line and
-reads Postgres). Logs (journald) and an OTLP receiver for jmdn's ion are built in
-for later and are off in the reference configuration.
+reads Postgres). Logs from journald are built in for later and are off in the
+reference configuration.
 
 ## Load and limits
 
@@ -52,7 +54,8 @@ for later and are off in the reference configuration.
 - To the hub: gRPC with TLS and a bearer token, gzip, batches up to 4 MiB,
   a few requests per minute (the hub allows 600 per node).
 - Hub down: data waits in a disk queue (`/var/lib/jmdt-otel-agent`: 64 MiB of
-  data, file capped at 256 MiB) and is sent, oldest first, when the hub is back,
+  data, file capped at 256 MiB, per signal: metrics, and with `ion.yaml` also
+  logs and traces) and is sent, oldest first, when the hub is back,
   also after an agent restart or reboot. When the queue is full, new data is
   refused. A file damaged by a crash is moved aside and a new one started.
   The damaged file stays next to it as `*.backup`: installers remove those.
@@ -71,7 +74,8 @@ scripts. Both do these steps:
 4. `/etc/jmdt-otel-agent/` (0750 root:jmdt-otel-agent) with `agent.yaml`, the
    optional files this node can use (`systemd.yaml` when
    `/run/dbus/system_bus_socket` exists, `chrony.yaml` when chronyd runs,
-   `jmdn.yaml` when jmdn's metrics endpoint is on), `agent.env` (from
+   `jmdn.yaml` when jmdn's metrics endpoint is on, `ion.yaml` when jmdn's ion
+   export is on), `agent.env` (from
    `packaging/agent.env.example`, listing those files in `JMDT_OTEL_CONFIGS`)
    and `token` (the operator's hub token, one line); files 0640 root:jmdt-otel-agent.
 5. Check `agent.env` before starting: systemd reads it literally (a `#` after a
@@ -123,9 +127,10 @@ make package   # dist/: tarball and SBOM for GOARCH (amd64 or arm64)
 
 `scripts/e2e.sh` starts a local hub (TLS with the name `otlp.jmdt.io`, bearer
 token), a fake jmdn `/metrics` and the agent with the reference config (plus
-`systemd.yaml` where D-Bus exists, as on GitHub's runners), then
+`systemd.yaml` where D-Bus exists, as on GitHub's runners, and `ion.yaml`), then
 checks: data and node identity arrive; a hub outage is bridged by the disk queue,
-also across an agent restart; a wrong token is not retried.
+also across an agent restart; a wrong token is not retried; an ion log record and
+span arrive with the agent's node identity.
 
 ## Release
 

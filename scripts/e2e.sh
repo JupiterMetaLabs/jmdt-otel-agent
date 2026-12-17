@@ -4,8 +4,9 @@
 #   debug exporter) and a fake jmdn /metrics endpoint.
 # Checks: data arrives with the node's identity; the hub's certificate name is
 # verified; a hub outage is bridged by the disk queue, also across an agent
-# restart; a wrong token is not retried (contract: 401 = fix the token).
-# Needs: openssl, python3, curl. Uses ports 24317, 19090, 23133, 28888 on 127.0.0.1.
+# restart; a wrong token is not retried (contract: 401 = fix the token); jmdn's
+# ion logs and traces (config/ion.yaml) arrive with the agent's node identity.
+# Needs: openssl, python3, curl. Uses ports 24317, 24318, 24319, 19090, 23133, 28888 on 127.0.0.1.
 set -euo pipefail
 BIN=$(readlink -f "${1:?usage: scripts/e2e.sh path/to/jmdt-otel-agent}")
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,6 +44,8 @@ service:
   telemetry: {metrics: {level: none}}
   pipelines:
     metrics: {receivers: [otlp], exporters: [debug]}
+    logs: {receivers: [otlp], exporters: [debug]}
+    traces: {receivers: [otlp], exporters: [debug]}
 EOF
 
 # Test-only overrides merged over the reference config: local paths, the test
@@ -50,7 +53,7 @@ EOF
 # accepted through tls.server_name_override (otlp.jmdt.io), as on GCP nodes.
 # Optional sources as the installer would add them: systemd only with D-Bus,
 # chrony only with chronyd running; jmdn always (a fake endpoint below).
-frags=(--config "$ROOT/config/jmdn.yaml")
+frags=(--config "$ROOT/config/jmdn.yaml" --config "$ROOT/config/ion.yaml")
 if [ -S /run/dbus/system_bus_socket ] || [ -S /var/run/dbus/system_bus_socket ]; then
   frags+=(--config "$ROOT/config/systemd.yaml"); with_systemd=1
 else
@@ -67,6 +70,11 @@ exporters:
     tls: {ca_file: $W/ca.crt}
     retry_on_failure: {initial_interval: 1s, max_interval: 3s}
 receivers:
+  # ion's receiver on test ports; HTTP is added here only, so the test can send with curl
+  otlp/ion:
+    protocols:
+      grpc: {endpoint: 127.0.0.1:24318}
+      http: {endpoint: 127.0.0.1:24319}
   host_metrics: {collection_interval: 5s}
   systemd: {collection_interval: 5s}
   prometheus/jmdn:
@@ -148,6 +156,27 @@ sleep 4
 n1=$(count hub2.log); sleep 15; n2=$(count hub2.log)   # the queue flushes every 10 s
 [ "$n2" -gt "$n1" ] || fail "delivery did not resume after the token was fixed"
 ok "wrong token: permanent error, not retried; delivery resumes after the fix"
+
+# 4. jmdn's ion telemetry (config/ion.yaml): a log record and a span, as ion
+#    sends them, reach the hub with the agent's node identity, not jmdn's own
+now=$(date +%s%N)
+curl -fsS -H 'Content-Type: application/json' http://127.0.0.1:24319/v1/logs -d '{"resourceLogs":[{"resource":{"attributes":[
+  {"key":"service.name","value":{"stringValue":"jmdn"}},{"key":"host.name","value":{"stringValue":"jmdn-reported-name"}}]},
+  "scopeLogs":[{"logRecords":[{"timeUnixNano":"'"$now"'","severityText":"WARN","body":{"stringValue":"e2e-ion-log-line"}}]}]}]}' > /dev/null \
+  || fail "ion receiver does not accept a log record"
+curl -fsS -H 'Content-Type: application/json' http://127.0.0.1:24319/v1/traces -d '{"resourceSpans":[{"resource":{"attributes":[
+  {"key":"service.name","value":{"stringValue":"jmdn"}}]},"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c",
+  "spanId":"eee19b7ec3c1b174","name":"e2e-ion-span","kind":1,"startTimeUnixNano":"'"$now"'","endTimeUnixNano":"'"$now"'"}]}]}]}' > /dev/null \
+  || fail "ion receiver does not accept a span"
+for _ in $(seq 1 25); do grep -a -q "e2e-ion-span" hub2.log && grep -a -q "e2e-ion-log-line" hub2.log && break; sleep 1; done
+grep -a -q "Body: Str(e2e-ion-log-line)" hub2.log || fail "ion log record did not reach the hub"
+grep -a -q "e2e-ion-span" hub2.log || fail "ion span did not reach the hub"
+blk=$(grep -a -B30 "Body: Str(e2e-ion-log-line)" hub2.log)
+echo "$blk" | grep -a -q -- "-> service.instance.id: Str(e2e-node)" || fail "ion log record without the agent's node identity"
+echo "$blk" | grep -a -q -- "-> host.name: Str(e2e-node)" || fail "ion log record kept jmdn's own host.name"
+if echo "$blk" | grep -a -q "jmdn-reported-name"; then fail "jmdn's own host.name reached the hub"; fi
+[ -e "$W/queue/exporter_otlp_grpc_hub_logs" ] || fail "ion logs have no disk queue of their own"
+ok "ion log record and span arrive at the hub with the agent's node identity"
 
 rss=$(awk '/VmRSS/{print $2}' "/proc/$agent_pid/status")
 ok "agent RSS ${rss} kB"
