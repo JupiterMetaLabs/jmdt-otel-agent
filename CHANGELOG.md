@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.167.0-jmdt.1 (unreleased)
+## 0.167.0-jmdt.1 (2026-12-18)
 
 First version.
 - OpenTelemetry Collector 0.167.0 build (Go 1.27.5): receivers `host_metrics`,
