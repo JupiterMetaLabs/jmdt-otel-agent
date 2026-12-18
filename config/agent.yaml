@@ -4,6 +4,8 @@
 #   config/systemd.yaml  systemd units (needs the D-Bus system bus)
 #   config/chrony.yaml   clock offset (needs chronyd)
 #   config/jmdn.yaml     jmdn's local /metrics (needs jmdn's metrics endpoint on)
+#   config/ion.yaml      jmdn's ion logs and traces (needs jmdn.yaml logging.otel
+#                        pointed at this agent, and its loopback port free)
 # A source that is not there would otherwise stop the agent (systemd) or log
 # an error every minute (chrony, jmdn).
 #
@@ -78,7 +80,7 @@ receivers:
             - targets: ["127.0.0.1:18888"]
           metric_relabel_configs:
             - source_labels: [__name__]
-              regex: "otelcol_exporter_(queue_size|queue_capacity|sent_metric_points|send_failed_metric_points|enqueue_failed_metric_points)|otelcol_process_(memory_rss|uptime)|otelcol_processor_memory_limiter_refused_metric_points"
+              regex: "otelcol_exporter_(queue_size|queue_capacity|(sent|send_failed|enqueue_failed)_(metric_points|log_records|spans))|otelcol_receiver_refused_(metric_points|log_records|spans)|otelcol_process_(memory_rss|uptime)|otelcol_processor_memory_limiter_refused_(metric_points|log_records|spans)"
               action: keep
 
 processors:

@@ -158,25 +158,36 @@ n1=$(count hub2.log); sleep 15; n2=$(count hub2.log)   # the queue flushes every
 ok "wrong token: permanent error, not retried; delivery resumes after the fix"
 
 # 4. jmdn's ion telemetry (config/ion.yaml): a log record and a span, as ion
-#    sends them, reach the hub with the agent's node identity, not jmdn's own
+#    sends them, reach the hub with the agent's node identity, not jmdn's own;
+#    an INFO record is dropped by the WARN floor
 now=$(date +%s%N)
 curl -fsS -H 'Content-Type: application/json' http://127.0.0.1:24319/v1/logs -d '{"resourceLogs":[{"resource":{"attributes":[
   {"key":"service.name","value":{"stringValue":"jmdn"}},{"key":"host.name","value":{"stringValue":"jmdn-reported-name"}}]},
-  "scopeLogs":[{"logRecords":[{"timeUnixNano":"'"$now"'","severityText":"WARN","body":{"stringValue":"e2e-ion-log-line"}}]}]}]}' > /dev/null \
+  "scopeLogs":[{"logRecords":[
+    {"timeUnixNano":"'"$now"'","severityNumber":13,"severityText":"WARN","body":{"stringValue":"e2e-ion-log-line"}},
+    {"timeUnixNano":"'"$now"'","severityNumber":9,"severityText":"INFO","body":{"stringValue":"e2e-ion-info-line"}}]}]}]}' > /dev/null \
   || fail "ion receiver does not accept a log record"
 curl -fsS -H 'Content-Type: application/json' http://127.0.0.1:24319/v1/traces -d '{"resourceSpans":[{"resource":{"attributes":[
-  {"key":"service.name","value":{"stringValue":"jmdn"}}]},"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c",
+  {"key":"service.name","value":{"stringValue":"jmdn"}},{"key":"host.name","value":{"stringValue":"jmdn-reported-name"}}]},"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c",
   "spanId":"eee19b7ec3c1b174","name":"e2e-ion-span","kind":1,"startTimeUnixNano":"'"$now"'","endTimeUnixNano":"'"$now"'"}]}]}]}' > /dev/null \
   || fail "ion receiver does not accept a span"
 for _ in $(seq 1 25); do grep -a -q "e2e-ion-span" hub2.log && grep -a -q "e2e-ion-log-line" hub2.log && break; sleep 1; done
 grep -a -q "Body: Str(e2e-ion-log-line)" hub2.log || fail "ion log record did not reach the hub"
 grep -a -q "e2e-ion-span" hub2.log || fail "ion span did not reach the hub"
-blk=$(grep -a -B30 "Body: Str(e2e-ion-log-line)" hub2.log)
+# the resource block printed by the hub for the record (from its ResourceLog / ResourceSpans line)
+block_of() { awk -v start="$1" -v want="$2" 'index($0, start) {b=""} {b=b $0 "\n"} index($0, want) {printf "%s", b; exit}' hub2.log; }
+blk=$(block_of "ResourceLog #" "Body: Str(e2e-ion-log-line)")
+[ -n "$blk" ] || fail "ion log record block not found at the hub"
 echo "$blk" | grep -a -q -- "-> service.instance.id: Str(e2e-node)" || fail "ion log record without the agent's node identity"
 echo "$blk" | grep -a -q -- "-> host.name: Str(e2e-node)" || fail "ion log record kept jmdn's own host.name"
 if echo "$blk" | grep -a -q "jmdn-reported-name"; then fail "jmdn's own host.name reached the hub"; fi
+grep -a -q "e2e-ion-info-line" hub2.log && fail "an INFO record passed the WARN floor"
+sblk=$(block_of "ResourceSpans #" "e2e-ion-span")
+[ -n "$sblk" ] || fail "ion span block not found at the hub"
+echo "$sblk" | grep -a -q -- "-> service.instance.id: Str(e2e-node)" || fail "ion span without the agent's node identity"
+echo "$sblk" | grep -a -q -- "-> host.name: Str(e2e-node)" || fail "ion span kept jmdn's own host.name"
 [ -e "$W/queue/exporter_otlp_grpc_hub_logs" ] || fail "ion logs have no disk queue of their own"
-ok "ion log record and span arrive at the hub with the agent's node identity"
+ok "ion: WARN record and span arrive with the agent's node identity; INFO dropped by the floor"
 
 rss=$(awk '/VmRSS/{print $2}' "/proc/$agent_pid/status")
 ok "agent RSS ${rss} kB"

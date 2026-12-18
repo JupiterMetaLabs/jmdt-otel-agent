@@ -31,7 +31,7 @@ ion stays jmdn's library for its own traces, logs and metrics.
 | State, restarts, CPU and memory of `jmdn*`, `*orchestrator*`, `postgresql*`, `redis*`, `chrony`, the agent | `systemd` (D-Bus, read-only) | 30 s | `config/systemd.yaml`, when D-Bus is there |
 | Clock offset and skew | `chrony` (chronyd's local command port, read-only) | 60 s | `config/chrony.yaml`, when chronyd runs |
 | jmdn's status metrics and whether jmdn answers (`up`) | `prometheus` scrape of jmdn's loopback `/metrics` | 30 s | `config/jmdn.yaml`, when jmdn's metrics endpoint is on |
-| jmdn's own logs (and traces, when jmdn's tracing is on) from ion | `otlp` receiver, gRPC on `127.0.0.1:4317` only; jmdn.yaml `logging.otel` points there (`insecure: true`, no headers: the agent adds the token) | as ion sends (batches every 5 s) | `config/ion.yaml`, when jmdn's ion export is on |
+| jmdn's own logs, WARN and above (and traces, when jmdn's tracing is on) from ion | `otlp` receiver, gRPC on `127.0.0.1:4317` only; jmdn.yaml `logging.otel` points there (`insecure: true`, no headers: the agent adds the token) | as ion sends (batches every 5 s) | `config/ion.yaml`, when jmdn's ion export is on and the port is free |
 
 The optional files are separate because a missing source would otherwise stop
 the agent (no D-Bus) or log an error every minute (no chronyd, no jmdn endpoint).
@@ -75,7 +75,8 @@ scripts. Both do these steps:
    optional files this node can use (`systemd.yaml` when
    `/run/dbus/system_bus_socket` exists, `chrony.yaml` when chronyd runs,
    `jmdn.yaml` when jmdn's metrics endpoint is on, `ion.yaml` when jmdn's ion
-   export is on), `agent.env` (from
+   export is on and nothing else listens on `127.0.0.1:4317`: a taken port stops
+   the whole agent), `agent.env` (from
    `packaging/agent.env.example`, listing those files in `JMDT_OTEL_CONFIGS`)
    and `token` (the operator's hub token, one line); files 0640 root:jmdt-otel-agent.
 5. Check `agent.env` before starting: systemd reads it literally (a `#` after a
@@ -95,6 +96,10 @@ so the certificate is still checked and no `/etc/hosts` entry is needed.
 
 Never put the managed fleet's token in a public script or repo: each public
 operator gets its own token from the hub's operators.
+
+Keep `JMDT_ION_LISTEN` on loopback (the default): whatever reaches that port is
+sent on with the node's hub token. jmdn in a container on a bridge network
+cannot reach the host's loopback; do not open the port wider for it.
 
 ## Verify a release
 
