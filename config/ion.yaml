@@ -1,12 +1,18 @@
 # Optional: jmdn's own telemetry from ion (its logs; traces when jmdn's tracing
 # is turned on), received on loopback only and sent on to the hub with the
 # agent's token and disk queue. jmdn needs no hub address and no token.
-#   JMDT_ION_LISTEN  optional  default 127.0.0.1:4317 (plain gRPC, loopback only)
+#   JMDT_ION_LISTEN  optional  default 127.0.0.1:4317 (plain gRPC; keep it on
+#                    loopback: anything that reaches it is sent on with this
+#                    node's hub token)
+# The port must be free: if it is taken, the whole agent does not start (also
+# no host metrics). Installers check it before adding this file.
 # jmdn.yaml on the node (ion's settings):
 #   logging.otel.enabled: true, endpoint: "127.0.0.1:4317", protocol: "grpc",
 #   insecure: true, headers: {} (no token: the agent adds it)
-# Load on jmdn: ion batches in memory (at most 2048 records) and drops when
-# full, so a stopped agent never blocks jmdn.
+# Load on jmdn: ion batches in memory (per signal, max(4 x batch_size, 2048)
+# records) and drops when full, so a stopped agent never blocks jmdn.
+# Log floor: only WARN and above are sent on (filter/ion_floor). jmdn has no
+# separate level for its OTLP export, so ion sends whatever jmdn logs.
 # The node identity on these records is the agent's (as for jmdn's /metrics),
 # not what jmdn reports.
 receivers:
@@ -16,6 +22,12 @@ receivers:
         endpoint: ${env:JMDT_ION_LISTEN:-127.0.0.1:4317}
         max_recv_msg_size_mib: 4
 processors:
+  # WARN floor for jmdn's logs (records without a severity are kept)
+  filter/ion_floor:
+    error_mode: ignore
+    logs:
+      log_record:
+        - severity_number != SEVERITY_NUMBER_UNSPECIFIED and severity_number < SEVERITY_NUMBER_WARN
   resource/ion:
     attributes:
       - {key: service.name, value: jmdn, action: upsert}
@@ -26,7 +38,7 @@ service:
   pipelines:
     logs/ion:
       receivers: [otlp/ion]
-      processors: [memory_limiter, resource/ion]
+      processors: [memory_limiter, filter/ion_floor, resource/ion]
       exporters: [otlp_grpc/hub]
     traces/ion:
       receivers: [otlp/ion]

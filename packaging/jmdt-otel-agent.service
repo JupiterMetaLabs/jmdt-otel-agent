@@ -1,8 +1,8 @@
 # systemd unit for jmdt-otel-agent on a JMDN node.
 # Installed by jmdt-ops (managed fleet) or jmdn's v3 scripts (public operators):
 #   binary  /usr/local/bin/jmdt-otel-agent
-#   config  /etc/jmdt-otel-agent/agent.yaml (+ systemd.yaml, chrony.yaml, jmdn.yaml when the
-#           node has those sources, listed in JMDT_OTEL_CONFIGS), agent.env, token
+#   config  /etc/jmdt-otel-agent/agent.yaml (+ systemd.yaml, chrony.yaml, jmdn.yaml, ion.yaml
+#           when the node has those sources, listed in JMDT_OTEL_CONFIGS), agent.env, token
 #           (0640 root:jmdt-otel-agent)
 #   queue   /var/lib/jmdt-otel-agent (StateDirectory)
 # The agent must never compete with jmdn: low CPU weight and a hard memory cap.
