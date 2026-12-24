@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.167.0-jmdt.2 (2026-12-24)
+
+- `ion.yaml`: the ion receiver's default address is now `127.0.0.1:16317`
+  (was `127.0.0.1:4317`, the standard OTLP port that other OTLP tools also
+  use). Still plain gRPC on loopback only.
+- Docs: `service.name` on what ion sends stays always `jmdn` (`upsert`, as
+  in jmdt.1), whatever jmdn.yaml `logging.service_name` says (an alias or an
+  empty value included), so jmdn's logs and traces share one name at the hub
+  on every node; with its own port, only jmdn sends to this receiver.
+  `service.instance.id`, `host.name` and `jmdt.role` are always the agent's.
+- `ion.yaml`: a resource that carries one of these four keys more than once
+  now arrives with exactly one of each, the agent's (every copy is removed
+  first; before, only the first copy was replaced). jmdn never repeats them.
+- Docs: jmdn's `logging.otel.level` sets ion's export level (the old comment
+  said jmdn had none); set it to `warn` to match the agent's WARN floor.
+- e2e: ion records are sent over gRPC to the default ion address, as ion sends
+  them; checks that `service.name` arrives as exactly one `jmdn` whether the
+  sender set `jmdn`, another name, an empty name or none, and exactly one of
+  each identity key when a sender repeats them.
+
+Upgrade: operators who set `JMDT_ION_LISTEN` explicitly are unaffected.
+jmdn.yaml `logging.otel.endpoint` must always match the agent's ion listen
+address, and jmdn reads jmdn.yaml only when it starts. Nodes using `ion.yaml`
+on the default address: upgrade the agent, then change jmdn.yaml
+`logging.otel.endpoint` to `127.0.0.1:16317` and restart jmdn (until jmdn
+restarts, ion cannot deliver and drops jmdn's logs and traces; jmdn is not
+blocked). To avoid a jmdn restart now, set `JMDT_ION_LISTEN=127.0.0.1:4317`
+before upgrading, and move both to `127.0.0.1:16317` at the next planned jmdn
+restart.
+
 ## 0.167.0-jmdt.1 (2026-12-18)
 
 First version.

@@ -8,7 +8,7 @@ dist:
   description: JMDT node telemetry agent (OpenTelemetry Collector build)
   module: github.com/JupiterMetaLabs/jmdt-otel-agent
   output_path: ./_build
-  version: 0.167.0-jmdt.1
+  version: 0.167.0-jmdt.2
   # Prometheus' service discovery (AWS, Azure, Kubernetes, ...) is not needed:
   # the agent only scrapes static loopback targets. Dropping it removes most of
   # the cloud SDKs from the binary.
