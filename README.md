@@ -31,15 +31,17 @@ ion stays jmdn's library for its own traces, logs and metrics.
 | State, restarts, CPU and memory of `jmdn*`, `*orchestrator*`, `postgresql*`, `redis*`, `chrony`, the agent | `systemd` (D-Bus, read-only) | 30 s | `config/systemd.yaml`, when D-Bus is there |
 | Clock offset and skew | `chrony` (chronyd's local command port, read-only) | 60 s | `config/chrony.yaml`, when chronyd runs |
 | jmdn's status metrics and whether jmdn answers (`up`) | `prometheus` scrape of jmdn's loopback `/metrics` | 30 s | `config/jmdn.yaml`, when jmdn's metrics endpoint is on |
-| jmdn's own logs, WARN and above (and traces, when jmdn's tracing is on) from ion | `otlp` receiver, gRPC on `127.0.0.1:4317` only; jmdn.yaml `logging.otel` points there (`insecure: true`, no headers: the agent adds the token) | as ion sends (batches every 5 s) | `config/ion.yaml`, when jmdn's ion export is on and the port is free |
+| jmdn's own logs, WARN and above (and traces, when jmdn's tracing is on) from ion | `otlp` receiver, gRPC on `127.0.0.1:16317` only (not the standard OTLP port 4317, which other OTLP tools use); jmdn.yaml `logging.otel.endpoint` points there (`insecure: true`, no headers: the agent adds the token; `level: warn`) | as ion sends (batches every 5 s) | `config/ion.yaml`, when jmdn's ion export is on and the port is free |
 
 The optional files are separate because a missing source would otherwise stop
 the agent (no D-Bus) or log an error every minute (no chronyd, no jmdn endpoint).
 
 Every series and record carries `service.instance.id` and `host.name` (the node name),
 `jmdt.role` (`validator` or `sequencer`) and `service.name` (`jmdn` for jmdn's
-metrics, logs and traces, `jmdt-otel-agent` for the rest). The agent sets these
-itself, also on what ion sends. The hub adds `jmdt.client_id`.
+metrics, logs and traces, `jmdt-otel-agent` for the rest). The agent sets the
+node identity itself, also on what ion sends, and always sets `service.name` to
+`jmdn` there (ion's port is for jmdn only), whatever jmdn.yaml
+`logging.service_name` says. The hub adds `jmdt.client_id`.
 
 Not collected on purpose: jmdn's RPC is never called (every call logs a line and
 reads Postgres). Logs from journald are built in for later and are off in the
@@ -75,7 +77,7 @@ scripts. Both do these steps:
    optional files this node can use (`systemd.yaml` when
    `/run/dbus/system_bus_socket` exists, `chrony.yaml` when chronyd runs,
    `jmdn.yaml` when jmdn's metrics endpoint is on, `ion.yaml` when jmdn's ion
-   export is on and nothing else listens on `127.0.0.1:4317`: a taken port stops
+   export is on and nothing else listens on `127.0.0.1:16317`: a taken port stops
    the whole agent), `agent.env` (from
    `packaging/agent.env.example`, listing those files in `JMDT_OTEL_CONFIGS`)
    and `token` (the operator's hub token, one line); files 0640 root:jmdt-otel-agent.
@@ -99,7 +101,9 @@ operator gets its own token from the hub's operators.
 
 Keep `JMDT_ION_LISTEN` on loopback (the default): whatever reaches that port is
 sent on with the node's hub token. jmdn in a container on a bridge network
-cannot reach the host's loopback; do not open the port wider for it.
+cannot reach the host's loopback; do not open the port wider for it. jmdn.yaml
+`logging.otel.endpoint` must be the same address as `JMDT_ION_LISTEN`; jmdn
+reads it only when it starts, so restart jmdn after changing it.
 
 ## Verify a release
 
@@ -135,7 +139,9 @@ token), a fake jmdn `/metrics` and the agent with the reference config (plus
 `systemd.yaml` where D-Bus exists, as on GitHub's runners, and `ion.yaml`), then
 checks: data and node identity arrive; a hub outage is bridged by the disk queue,
 also across an agent restart; a wrong token is not retried; an ion log record and
-span arrive with the agent's node identity.
+span, sent over gRPC to the default ion port as ion sends them, arrive with the
+agent's node identity and `service.name` `jmdn` (whatever name the sender set,
+none or empty included), and INFO records dropped by the WARN floor.
 
 ## Release
 
@@ -146,7 +152,7 @@ span arrive with the agent's node identity.
    `make check` on both, and publishes the tarballs, SBOMs, `SHA256SUMS` and
    the attestation.
 
-Versions are `<OpenTelemetry version>-jmdt.<n>`, e.g. `0.167.0-jmdt.1`.
+Versions are `<OpenTelemetry version>-jmdt.<n>`, e.g. `0.167.0-jmdt.2`.
 
 ## License
 

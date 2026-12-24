@@ -1,25 +1,42 @@
 # Optional: jmdn's own telemetry from ion (its logs; traces when jmdn's tracing
 # is turned on), received on loopback only and sent on to the hub with the
 # agent's token and disk queue. jmdn needs no hub address and no token.
-#   JMDT_ION_LISTEN  optional  default 127.0.0.1:4317 (plain gRPC; keep it on
+#   JMDT_ION_LISTEN  optional  default 127.0.0.1:16317 (plain gRPC; keep it on
 #                    loopback: anything that reaches it is sent on with this
 #                    node's hub token)
+# Why 16317 and not the standard OTLP port 4317: other OTLP tools (collectors,
+# SDK defaults, debugging tools) use 4317 and 4318, and a tool left exporting
+# to the standard port must not reach this receiver. 16317 (4317 in a block no
+# JMDT component uses) is unassigned at IANA and is not a port of jmdn
+# (PORTS.md, jmdn_default.yaml: 8081, 8090, 8545, 8546, 15000, 15001,
+# 15050-15056, 19090), of this agent (13133, 18888), of the fleet's jmdn
+# metrics (9090), Postgres (5430), Redis (6379), or the hub's own collector
+# (14317, 14318). It is below Linux's ephemeral range (32768-60999), so no
+# outgoing connection holds it.
 # The port must be free: if it is taken, the whole agent does not start (also
 # no host metrics). Installers check it before adding this file.
-# jmdn.yaml on the node (ion's settings):
-#   logging.otel.enabled: true, endpoint: "127.0.0.1:4317", protocol: "grpc",
+# jmdn.yaml on the node (ion's settings), same address as JMDT_ION_LISTEN:
+#   logging.otel.enabled: true, endpoint: "127.0.0.1:16317", protocol: "grpc",
 #   insecure: true, headers: {} (no token: the agent adds it)
 # Load on jmdn: ion batches in memory (per signal, max(4 x batch_size, 2048)
 # records) and drops when full, so a stopped agent never blocks jmdn.
-# Log floor: only WARN and above are sent on (filter/ion_floor). jmdn has no
-# separate level for its OTLP export, so ion sends whatever jmdn logs.
-# The node identity on these records is the agent's (as for jmdn's /metrics),
-# not what jmdn reports.
+# Log floor: only WARN and above are sent on (filter/ion_floor). jmdn's
+# logging.otel.level sets the lowest level ion exports (empty = logging.level);
+# set it to "warn" so ion does not send records this floor drops.
+# Identity: everything on these records that names the source is the agent's,
+# not what the sender reports: the node identity (service.instance.id,
+# host.name, jmdt.role), as for jmdn's /metrics, and service.name, always
+# "jmdn". This receiver is for jmdn only (other OTLP tools default to 4317, not
+# this port), so jmdn's logs and traces share one name at the hub on every node
+# whatever jmdn.yaml logging.service_name says (an alias or empty included).
+# Every copy a sender sets of these four keys is removed first (a resource can
+# carry a key more than once, and upsert alone changes only the first copy),
+# so each record has exactly one of each, the agent's.
 receivers:
   otlp/ion:
     protocols:
       grpc:
-        endpoint: ${env:JMDT_ION_LISTEN:-127.0.0.1:4317}
+        endpoint: ${env:JMDT_ION_LISTEN:-127.0.0.1:16317}
         max_recv_msg_size_mib: 4
 processors:
   # WARN floor for jmdn's logs (records without a severity are kept)
@@ -30,6 +47,8 @@ processors:
         - severity_number != SEVERITY_NUMBER_UNSPECIFIED and severity_number < SEVERITY_NUMBER_WARN
   resource/ion:
     attributes:
+      # remove every copy the sender set, then set the agent's own values
+      - {pattern: '^(service\.name|service\.instance\.id|host\.name|jmdt\.role)$', action: delete}
       - {key: service.name, value: jmdn, action: upsert}
       - {key: service.instance.id, value: "${env:JMDT_NODE_NAME}", action: upsert}
       - {key: host.name, value: "${env:JMDT_NODE_NAME}", action: upsert}

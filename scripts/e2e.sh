@@ -5,8 +5,11 @@
 # Checks: data arrives with the node's identity; the hub's certificate name is
 # verified; a hub outage is bridged by the disk queue, also across an agent
 # restart; a wrong token is not retried (contract: 401 = fix the token); jmdn's
-# ion logs and traces (config/ion.yaml) arrive with the agent's node identity.
-# Needs: openssl, python3, curl. Uses ports 24317, 24318, 24319, 19090, 23133, 28888 on 127.0.0.1.
+# ion logs and traces (config/ion.yaml, its receiver unchanged: plain gRPC on the
+# default ion address) arrive with the agent's node identity and service.name
+# "jmdn" whatever the sender set; the WARN floor drops INFO.
+# Needs: openssl, python3, curl. Uses ports 24317, 24319, 16317 (the default ion
+# address), 19090, 23133, 28888 on 127.0.0.1.
 set -euo pipefail
 BIN=$(readlink -f "${1:?usage: scripts/e2e.sh path/to/jmdt-otel-agent}")
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -48,6 +51,24 @@ service:
     traces: {receivers: [otlp], exporters: [debug]}
 EOF
 
+# A stand-in for ion (this same binary): takes OTLP/JSON from curl and sends it
+# on as ion does, plain gRPC to the agent's default ion address, unchanged.
+cat > ion-sender.yaml <<EOF
+receivers:
+  otlp:
+    protocols:
+      http: {endpoint: 127.0.0.1:24319}
+exporters:
+  otlp_grpc:
+    endpoint: 127.0.0.1:16317
+    tls: {insecure: true}
+service:
+  telemetry: {metrics: {level: none}}
+  pipelines:
+    logs: {receivers: [otlp], exporters: [otlp_grpc]}
+    traces: {receivers: [otlp], exporters: [otlp_grpc]}
+EOF
+
 # Test-only overrides merged over the reference config: local paths, the test
 # CA, 5 s intervals. The endpoint is an IP address, so the certificate is only
 # accepted through tls.server_name_override (otlp.jmdt.io), as on GCP nodes.
@@ -70,11 +91,7 @@ exporters:
     tls: {ca_file: $W/ca.crt}
     retry_on_failure: {initial_interval: 1s, max_interval: 3s}
 receivers:
-  # ion's receiver on test ports; HTTP is added here only, so the test can send with curl
-  otlp/ion:
-    protocols:
-      grpc: {endpoint: 127.0.0.1:24318}
-      http: {endpoint: 127.0.0.1:24319}
+  # ion's receiver (otlp/ion) is not overridden: the agent listens where ion.yaml says
   host_metrics: {collection_interval: 5s}
   systemd: {collection_interval: 5s}
   prometheus/jmdn:
@@ -98,13 +115,15 @@ EOF
 
 start_hub() { "$BIN" --config hub.yaml > "$1" 2>&1 & hub_pid=$!; pids+=("$hub_pid"); sleep 1; }
 start_agent() {
-  JMDT_NODE_NAME=e2e-node JMDT_ROLE=validator JMDT_OTEL_ENDPOINT=127.0.0.1:24317 \
+  # JMDT_ION_LISTEN unset: the default ion address from config/ion.yaml
+  env -u JMDT_ION_LISTEN JMDT_NODE_NAME=e2e-node JMDT_ROLE=validator JMDT_OTEL_ENDPOINT=127.0.0.1:24317 \
     "$BIN" --config "$ROOT/config/agent.yaml" "${frags[@]}" --config override.yaml > "$1" 2>&1 & agent_pid=$!; pids+=("$agent_pid")
 }
 count() { grep -a -c "ResourceMetrics #" "$1" || true; }
 stamps() { grep -a -A12 "Name: system.uptime" "$@" | grep -a "^Timestamp:" | awk '{print $2"T"$3}' | cut -c1-19 | sort -u; }
 
 python3 -m http.server 19090 --bind 127.0.0.1 --directory jmdn > /dev/null 2>&1 & pids+=($!)
+"$BIN" --config ion-sender.yaml > ion-sender.log 2>&1 & pids+=($!)
 start_hub hub1.log
 start_agent agent1.log
 
@@ -157,37 +176,75 @@ n1=$(count hub2.log); sleep 15; n2=$(count hub2.log)   # the queue flushes every
 [ "$n2" -gt "$n1" ] || fail "delivery did not resume after the token was fixed"
 ok "wrong token: permanent error, not retried; delivery resumes after the fix"
 
-# 4. jmdn's ion telemetry (config/ion.yaml): a log record and a span, as ion
-#    sends them, reach the hub with the agent's node identity, not jmdn's own;
+# 4. jmdn's ion telemetry (config/ion.yaml): log records and a span, as ion
+#    sends them (plain gRPC to the default ion address, through the stand-in),
+#    reach the hub with the agent's node identity, not the sender's own, and
+#    service.name "jmdn" whatever the sender set (jmdn, an alias, empty, none);
 #    an INFO record is dropped by the WARN floor
 now=$(date +%s%N)
-curl -fsS -H 'Content-Type: application/json' http://127.0.0.1:24319/v1/logs -d '{"resourceLogs":[{"resource":{"attributes":[
-  {"key":"service.name","value":{"stringValue":"jmdn"}},{"key":"host.name","value":{"stringValue":"jmdn-reported-name"}}]},
-  "scopeLogs":[{"logRecords":[
+curl -fsS -H 'Content-Type: application/json' http://127.0.0.1:24319/v1/logs -d '{"resourceLogs":[
+  {"resource":{"attributes":[
+    {"key":"service.name","value":{"stringValue":"jmdn"}},{"key":"host.name","value":{"stringValue":"jmdn-reported-name"}}]},
+   "scopeLogs":[{"logRecords":[
     {"timeUnixNano":"'"$now"'","severityNumber":13,"severityText":"WARN","body":{"stringValue":"e2e-ion-log-line"}},
-    {"timeUnixNano":"'"$now"'","severityNumber":9,"severityText":"INFO","body":{"stringValue":"e2e-ion-info-line"}}]}]}]}' > /dev/null \
-  || fail "ion receiver does not accept a log record"
+    {"timeUnixNano":"'"$now"'","severityNumber":9,"severityText":"INFO","body":{"stringValue":"e2e-ion-info-line"}}]}]},
+  {"resource":{"attributes":[
+    {"key":"service.name","value":{"stringValue":"e2e-node-alias"}},{"key":"host.name","value":{"stringValue":"jmdn-reported-name"}},
+    {"key":"service.name","value":{"stringValue":"e2e-dup-name"}},{"key":"host.name","value":{"stringValue":"jmdn-reported-name"}},
+    {"key":"jmdt.role","value":{"stringValue":"e2e-dup-role"}},{"key":"jmdt.role","value":{"stringValue":"e2e-dup-role"}}]},
+   "scopeLogs":[{"logRecords":[
+    {"timeUnixNano":"'"$now"'","severityNumber":13,"severityText":"WARN","body":{"stringValue":"e2e-ion-alias-line"}}]}]},
+  {"resource":{"attributes":[
+    {"key":"service.name","value":{"stringValue":""}},{"key":"host.name","value":{"stringValue":"jmdn-reported-name"}}]},
+   "scopeLogs":[{"logRecords":[
+    {"timeUnixNano":"'"$now"'","severityNumber":13,"severityText":"WARN","body":{"stringValue":"e2e-ion-empty-line"}}]}]},
+  {"resource":{"attributes":[
+    {"key":"host.name","value":{"stringValue":"jmdn-reported-name"}}]},
+   "scopeLogs":[{"logRecords":[
+    {"timeUnixNano":"'"$now"'","severityNumber":13,"severityText":"WARN","body":{"stringValue":"e2e-ion-unnamed-line"}}]}]}]}' > /dev/null \
+  || fail "ion stand-in does not accept log records"
 curl -fsS -H 'Content-Type: application/json' http://127.0.0.1:24319/v1/traces -d '{"resourceSpans":[{"resource":{"attributes":[
-  {"key":"service.name","value":{"stringValue":"jmdn"}},{"key":"host.name","value":{"stringValue":"jmdn-reported-name"}}]},"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c",
+  {"key":"service.name","value":{"stringValue":"e2e-node-alias"}},{"key":"host.name","value":{"stringValue":"jmdn-reported-name"}}]},"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c",
   "spanId":"eee19b7ec3c1b174","name":"e2e-ion-span","kind":1,"startTimeUnixNano":"'"$now"'","endTimeUnixNano":"'"$now"'"}]}]}]}' > /dev/null \
-  || fail "ion receiver does not accept a span"
-for _ in $(seq 1 25); do grep -a -q "e2e-ion-span" hub2.log && grep -a -q "e2e-ion-log-line" hub2.log && break; sleep 1; done
-grep -a -q "Body: Str(e2e-ion-log-line)" hub2.log || fail "ion log record did not reach the hub"
-grep -a -q "e2e-ion-span" hub2.log || fail "ion span did not reach the hub"
+  || fail "ion stand-in does not accept a span"
+for _ in $(seq 1 30); do
+  grep -a -q "e2e-ion-span" hub2.log && grep -a -q "e2e-ion-log-line" hub2.log && grep -a -q "e2e-ion-alias-line" hub2.log \
+    && grep -a -q "e2e-ion-empty-line" hub2.log && grep -a -q "e2e-ion-unnamed-line" hub2.log && break
+  sleep 1
+done
+grep -a -q "e2e-ion-span" hub2.log || fail "ion span did not reach the hub (sent to the default ion address 127.0.0.1:16317)"
 # the resource block printed by the hub for the record (from its ResourceLog / ResourceSpans line)
 block_of() { awk -v start="$1" -v want="$2" 'index($0, start) {b=""} {b=b $0 "\n"} index($0, want) {printf "%s", b; exit}' hub2.log; }
-blk=$(block_of "ResourceLog #" "Body: Str(e2e-ion-log-line)")
-[ -n "$blk" ] || fail "ion log record block not found at the hub"
-echo "$blk" | grep -a -q -- "-> service.instance.id: Str(e2e-node)" || fail "ion log record without the agent's node identity"
-echo "$blk" | grep -a -q -- "-> host.name: Str(e2e-node)" || fail "ion log record kept jmdn's own host.name"
-if echo "$blk" | grep -a -q "jmdn-reported-name"; then fail "jmdn's own host.name reached the hub"; fi
+# ion_record <body> <service.name expected>: the record arrived with the agent's
+# node identity (the sender's own host.name gone) and exactly that service.name
+ion_record() {
+  local blk
+  grep -a -q "Body: Str($1)" hub2.log || fail "ion log record $1 did not reach the hub (sent to the default ion address 127.0.0.1:16317)"
+  blk=$(block_of "ResourceLog #" "Body: Str($1)")
+  [ -n "$blk" ] || fail "ion log record block $1 not found at the hub"
+  echo "$blk" | grep -a -q -- "-> service.instance.id: Str(e2e-node)" || fail "ion log record $1 without the agent's node identity"
+  echo "$blk" | grep -a -q -- "-> host.name: Str(e2e-node)" || fail "ion log record $1 kept the sender's own host.name"
+  echo "$blk" | grep -a -q -- "-> jmdt.role: Str(validator)" || fail "ion log record $1 without the agent's role"
+  if echo "$blk" | grep -a -q "jmdn-reported-name"; then fail "the sender's own host.name reached the hub ($1)"; fi
+  local k
+  for k in service.name service.instance.id host.name jmdt.role; do
+    [ "$(echo "$blk" | grep -a -c -- "-> $k: ")" = 1 ] || fail "ion log record $1: not exactly one $k"
+  done
+  if echo "$blk" | grep -a -q "e2e-dup-"; then fail "a sender's repeated identity key reached the hub ($1)"; fi
+  echo "$blk" | grep -a -q -- "-> service.name: Str($2)\$" || fail "ion log record $1: service.name at the hub is not $2"
+}
+ion_record e2e-ion-log-line jmdn      # sender set jmdn
+ion_record e2e-ion-alias-line jmdn    # sender set another name (e.g. its alias), and repeated identity keys: one of each, the agent's
+ion_record e2e-ion-empty-line jmdn    # sender set an empty name: replaced
+ion_record e2e-ion-unnamed-line jmdn  # sender set none: added
 grep -a -q "e2e-ion-info-line" hub2.log && fail "an INFO record passed the WARN floor"
 sblk=$(block_of "ResourceSpans #" "e2e-ion-span")
 [ -n "$sblk" ] || fail "ion span block not found at the hub"
 echo "$sblk" | grep -a -q -- "-> service.instance.id: Str(e2e-node)" || fail "ion span without the agent's node identity"
 echo "$sblk" | grep -a -q -- "-> host.name: Str(e2e-node)" || fail "ion span kept jmdn's own host.name"
+echo "$sblk" | grep -a -q -- "-> service.name: Str(jmdn)\$" || fail "ion span: service.name at the hub is not jmdn"
 [ -e "$W/queue/exporter_otlp_grpc_hub_logs" ] || fail "ion logs have no disk queue of their own"
-ok "ion: WARN record and span arrive with the agent's node identity; INFO dropped by the floor"
+ok "ion: gRPC to 127.0.0.1:16317; WARN records and a span arrive with the agent's node identity; service.name always jmdn (set, alias, empty, none); one of each identity key even when the sender repeats them; INFO dropped by the floor"
 
 rss=$(awk '/VmRSS/{print $2}' "/proc/$agent_pid/status")
 ok "agent RSS ${rss} kB"
