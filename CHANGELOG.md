@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.167.0-jmdt.2 (2026-12-24)
+## 0.167.0-jmdt.2 (2026-12-28)
 
 - `ion.yaml`: the ion receiver's default address is now `127.0.0.1:16317`
   (was `127.0.0.1:4317`, the standard OTLP port that other OTLP tools also
